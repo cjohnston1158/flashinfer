@@ -223,6 +223,48 @@ def test_nonverifier_tuning_routes_retain_cyclic_coverage(tokens):
     )
 
 
+def _mock_sm120(monkeypatch):
+    from b12x.moe.fused_moe import _compat
+    from b12x.preparation import DeviceIdentity
+
+    device = DeviceIdentity("nvidia", (12, 0), 188, "SM120")
+    monkeypatch.setattr(
+        _compat, "detect_device", lambda _: SimpleNamespace(identity=device)
+    )
+
+
+@pytest.mark.parametrize("requested", [None, False])
+def test_tensor_planner_resolves_determinism_before_routing(monkeypatch, requested):
+    from b12x.moe import fused_moe as moe
+    from b12x.moe.fused_moe import _impl
+
+    _mock_sm120(monkeypatch)
+    monkeypatch.setattr(_impl, "plan_tp_moe_execution", SimpleNamespace)
+    monkeypatch.setenv("B12X_DYNAMIC_DETERMINISTIC_OUTPUT", "1")
+    plan = moe.plan_execution(
+        num_tokens=9,
+        num_topk=2,
+        device="cuda:0",
+        quant_mode="nvfp4",
+        deterministic_output=requested,
+        weight_plan=moe.plan_weights(
+            quant_modes="nvfp4",
+            source_format="modelopt_nvfp4",
+            activation="silu",
+            params_dtype=torch.bfloat16,
+            num_experts=8,
+            hidden_size=512,
+            intermediate_size=128,
+            w13_layout="w13",
+        ),
+    )
+    expected = requested is None
+    assert plan.decode_config.dynamic_route_mode == (
+        "grouped" if expected else "direct"
+    )
+    assert plan.deterministic_output is expected
+
+
 @pytest.mark.parametrize("deterministic_output", [True, False])
 def test_tuning_space_offers_direct_route_only_to_nondeterministic_queries(
     deterministic_output,
@@ -794,13 +836,17 @@ def test_relu2_direct_query_rejects_unvalidated_scope(change):
 
 
 @pytest.mark.parametrize(
-    "tokens,topk,hidden", [(3, 3, 1024), (9, 1, 1024), (1, 9, 2048)]
+    "tokens,topk,hidden,requested",
+    [(3, 3, 1024, False), (9, 1, 1024, False), (1, 9, 2048, False), (1, 9, 1024, None)],
 )
 def test_legacy_explicit_relu2_direct_validates_full_query(
-    monkeypatch, tokens, topk, hidden
+    monkeypatch, tokens, topk, hidden, requested
 ):
     from b12x.moe import fused_moe as moe
     from b12x.moe.fused_moe import _impl
+
+    _mock_sm120(monkeypatch)
+    monkeypatch.setenv("B12X_DYNAMIC_DETERMINISTIC_OUTPUT", "1")
 
     weight_plan = moe.plan_weights(
         quant_modes=("nvfp4",),
@@ -829,11 +875,11 @@ def test_legacy_explicit_relu2_direct_validates_full_query(
         moe.plan_execution(
             num_tokens=tokens,
             num_topk=topk,
-            device="cpu",
+            device="cuda:0",
             weight_plan=weight_plan,
             quant_mode="nvfp4",
             decode_config=config,
-            deterministic_output=False,
+            deterministic_output=requested,
         )
 
 

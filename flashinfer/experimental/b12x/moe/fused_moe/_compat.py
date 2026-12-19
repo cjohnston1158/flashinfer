@@ -84,17 +84,12 @@ class Caps(_impl.TPMoEScratchCaps):
                 apply_router_weight_on_input=self.apply_router_weight_on_input,
                 collect_activation_amax=self.collect_activation_amax,
                 deterministic_output=(
-                    # W2-s and static scales: resolve the environment default as
-                    # the session planner does, so the staged fallback sees the
-                    # determinism it will run.
+                    # Route selection and scratch planning must agree on the
+                    # reduction, including an environment-selected default.
                     _impl._dynamic_deterministic_output_enabled(
                         quant_mode=quant_mode, device=self.device
                     )
                     if self.deterministic_output is None
-                    and (
-                        getattr(weight, "prq_w2s", False)
-                        or getattr(weight, "prq_static_input", False)
-                    )
                     else self.deterministic_output
                 ),
                 swiglu_limit=_codec_scalar(limit),
@@ -113,11 +108,7 @@ class Caps(_impl.TPMoEScratchCaps):
                 prq_w2s=bool(getattr(weight, "prq_w2s", False)),
                 prq_static_input=bool(getattr(weight, "prq_static_input", False)),
             )
-            if self.deterministic_output is None and (
-                query.prq_w2s or query.prq_static_input
-            ):
-                # Keep the resolved mode: scratch planning must not read the
-                # environment again and pick another reduction.
+            if self.deterministic_output is None:
                 object.__setattr__(
                     self, "deterministic_output", query.deterministic_output
                 )
@@ -260,7 +251,5 @@ def plan_execution(
         quant_mode=caps.quant_mode,
         decode_config=caps.decode_config,
         prq2_a4=caps.w4a16_prq2_a4,
-        # The reduction mode Caps resolved (PRQ W2-s / static scales), not a
-        # second read of the environment.
         **{**kwargs, "deterministic_output": caps.deterministic_output},
     )
